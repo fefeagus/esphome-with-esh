@@ -2,10 +2,11 @@ import esphome.codegen as cg
 import esphome.config_validation as cv
 from esphome.components import esp32
 from esphome.components import sensor
+from esphome.components import text_sensor
 from esphome.const import CONF_ID, CONF_PASSWORD, CONF_SSID
 
 DEPENDENCIES = ["esp32"]
-AUTO_LOAD = ["network", "sensor"]
+AUTO_LOAD = ["network", "sensor", "text_sensor"]
 CONFLICTS_WITH = ["wifi"]
 wifi_mesh_ns = cg.esphome_ns.namespace("wifi_mesh")
 WiFiMesh = wifi_mesh_ns.class_("WiFiMesh", cg.Component)
@@ -15,6 +16,7 @@ CONF_CHANNEL = "channel"
 CONF_NODE_ID = "node_id"
 CONF_LOCAL_SENSORS = "local_sensors"
 CONF_REMOTE_SENSORS = "remote_sensors"
+CONF_ADDRESS_TABLE = "address_table"
 
 
 def _mesh_identifier(value):
@@ -59,6 +61,7 @@ _MESH_OPTIONS_SCHEMA = cv.Schema(
         cv.Optional("maximum_level", default=6): cv.int_range(min=1, max=15),
         cv.Optional(CONF_LOCAL_SENSORS, default=[]): cv.ensure_list(_LOCAL_SENSOR_SCHEMA),
         cv.Optional(CONF_REMOTE_SENSORS, default=[]): cv.ensure_list(_REMOTE_SENSOR_SCHEMA),
+        cv.Optional(CONF_ADDRESS_TABLE): text_sensor.text_sensor_schema(),
     }
 )
 
@@ -73,12 +76,12 @@ CONFIG_SCHEMA = cv.All(
 
 
 def _validate_mesh_role(config):
-    if config[CONF_ROLE] == "root" and "router" in config:
-        raise cv.Invalid("the mesh root omits router credentials")
-    if config[CONF_ROLE] == "root" and config.get("join_without_router", True) is False:
-        raise cv.Invalid("the root must be allowed to form a mesh without router credentials")
+    if config[CONF_ROLE] == "root" and config.get("join_without_router", False):
+        raise cv.Invalid("join_without_router is only enabled on child nodes")
     if config[CONF_ROLE] == "child" and config.get(CONF_REMOTE_SENSORS):
         raise cv.Invalid("remote_sensors are only configured on the root")
+    if config[CONF_ROLE] == "child" and config.get(CONF_ADDRESS_TABLE):
+        raise cv.Invalid("address_table is only configured on the root")
     return config
 
 
@@ -86,14 +89,28 @@ _MESH_OPTIONS_SCHEMA = cv.All(_MESH_OPTIONS_SCHEMA, _validate_mesh_role)
 
 
 def _join_without_router(config):
-    return config.get("join_without_router", config[CONF_ROLE] == "root" or "router" not in config)
+    if config[CONF_ROLE] == "root":
+        return False
+    return config.get("join_without_router", "router" not in config)
 
 
 async def to_code(config):
     esp32.add_idf_sdkconfig_option("CONFIG_MESH_LITE_ENABLE", True)
+    esp32.add_idf_sdkconfig_option("CONFIG_MESH_LITE_NODE_INFO_REPORT", True)
+    # The upstream default is five minutes; report often enough for child
+    # discovery to be visible during normal operation and commissioning.
+    esp32.add_idf_sdkconfig_option("CONFIG_MESH_LITE_REPORT_INTERVAL", 10)
+    # Mesh-Lite formats log messages from FreeRTOS timer callbacks. The IDF
+    # default (2 KiB) overflows on ESP32-C3 while those callbacks run.
+    esp32.add_idf_sdkconfig_option("CONFIG_FREERTOS_TIMER_TASK_STACK_DEPTH", 4096)
+    # Match the ESP-Mesh-Lite example sdkconfig: IoT Bridge uses lwIP timeout
+    # APIs during netif setup, which conflict with ESPHome's default core lock.
+    esp32.add_idf_sdkconfig_option("CONFIG_LWIP_TCPIP_CORE_LOCKING", False)
+    esp32.add_idf_sdkconfig_option("CONFIG_LWIP_CHECK_THREAD_SAFETY", False)
     esp32.add_idf_sdkconfig_option("CONFIG_LWIP_DHCPS", True)
     esp32.add_idf_sdkconfig_option("CONFIG_LWIP_DHCPS_MAX_STATION_NUM", 8)
     esp32.add_idf_sdkconfig_option("CONFIG_BRIDGE_ETHERNET_NETIF_ENABLE", False)
+    esp32.add_idf_sdkconfig_option("CONFIG_BRIDGE_SOFTAP_SSID_END_WITH_THE_MAC", True)
     esp32.add_idf_component(name="espressif/iot_bridge", ref="1.0.1")
     esp32.add_idf_component(name="espressif/mesh_lite", ref="1.0.2")
     var = cg.new_Pvariable(config[CONF_ID])
@@ -115,3 +132,6 @@ async def to_code(config):
     for remote in config[CONF_REMOTE_SENSORS]:
         remote_sensor = await sensor.new_sensor(remote)
         cg.add(var.add_remote_sensor(remote_sensor, remote[CONF_NODE_ID], remote["key"]))
+    if table_config := config.get(CONF_ADDRESS_TABLE):
+        table_sensor = await text_sensor.new_text_sensor(table_config)
+        cg.add(var.set_address_table_sensor(table_sensor))

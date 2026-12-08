@@ -1,0 +1,16 @@
+esphome:
+  name: ap-diagnostic
+
+esp32:
+  board: esp32-c3-devkitm-1
+  variant: ESP32C3
+  framework:
+    type: esp-idf
+
+logger:
+  level: DEBUG
+
+wifi:
+  ap:
+    ssid: "AP_DIAG_25c1f9"
+    password: "mesh-test-2026"

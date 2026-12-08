@@ -20,8 +20,12 @@ def _config(**overrides):
 
 
 class WiFiMeshConfigTest(unittest.TestCase):
-    def test_root_forms_mesh_without_router_credentials(self):
+    def test_root_starts_mesh_without_router_credentials(self):
         validated = _MESH_OPTIONS_SCHEMA(_config())
+        self.assertFalse(_join_without_router(validated))
+
+    def test_child_without_router_searches_for_mesh_root(self):
+        validated = _MESH_OPTIONS_SCHEMA(_config(role="child"))
         self.assertTrue(_join_without_router(validated))
 
     def test_child_may_use_a_router_uplink(self):
@@ -30,10 +34,16 @@ class WiFiMeshConfigTest(unittest.TestCase):
         )
         self.assertFalse(_join_without_router(validated))
 
-    def test_root_rejects_router_credentials(self):
+    def test_root_may_connect_to_router(self):
+        validated = _MESH_OPTIONS_SCHEMA(
+            _config(router={"ssid": "home", "password": "router-secret"})
+        )
+        self.assertFalse(_join_without_router(validated))
+
+    def test_child_rejects_address_table(self):
         with self.assertRaises(cv.Invalid):
             _MESH_OPTIONS_SCHEMA(
-                _config(router={"ssid": "home", "password": "router-secret"})
+                _config(role="child", address_table={"name": "Mesh nodes"})
             )
 
     def test_child_rejects_root_remote_sensor_configuration(self):
