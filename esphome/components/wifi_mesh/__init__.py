@@ -52,7 +52,7 @@ _MESH_OPTIONS_SCHEMA = cv.Schema(
     {
         cv.Required(CONF_ROLE): cv.one_of("root", "child", lower=True),
         cv.Required(CONF_MESH_ID): cv.int_range(min=0, max=255),
-        cv.Required(CONF_CHANNEL): cv.int_range(min=1, max=13),
+        cv.Optional(CONF_CHANNEL, default=0): cv.int_range(min=0, max=13),
         cv.Required(CONF_NODE_ID): _mesh_identifier,
         cv.Required("mesh_ssid"): cv.ssid,
         cv.Required("mesh_password"): cv.All(cv.string, cv.Length(min=8, max=63)),
@@ -76,8 +76,6 @@ CONFIG_SCHEMA = cv.All(
 
 
 def _validate_mesh_role(config):
-    if config[CONF_ROLE] == "root" and config.get("join_without_router", False):
-        raise cv.Invalid("join_without_router is only enabled on child nodes")
     if config[CONF_ROLE] == "child" and config.get(CONF_REMOTE_SENSORS):
         raise cv.Invalid("remote_sensors are only configured on the root")
     if config[CONF_ROLE] == "child" and config.get(CONF_ADDRESS_TABLE):
@@ -89,8 +87,8 @@ _MESH_OPTIONS_SCHEMA = cv.All(_MESH_OPTIONS_SCHEMA, _validate_mesh_role)
 
 
 def _join_without_router(config):
-    if config[CONF_ROLE] == "root":
-        return False
+    # The no_router reference enables this for both roles so the mesh can form
+    # even when no upstream router is configured or reachable.
     return config.get("join_without_router", "router" not in config)
 
 
@@ -111,6 +109,10 @@ async def to_code(config):
     esp32.add_idf_sdkconfig_option("CONFIG_LWIP_DHCPS_MAX_STATION_NUM", 8)
     esp32.add_idf_sdkconfig_option("CONFIG_BRIDGE_ETHERNET_NETIF_ENABLE", False)
     esp32.add_idf_sdkconfig_option("CONFIG_BRIDGE_SOFTAP_SSID_END_WITH_THE_MAC", True)
+    # Keep the bridge/Mesh-Lite Kconfig defaults aligned with the configured mesh
+    # credentials. The mesh-lite core reads these defaults internally.
+    esp32.add_idf_sdkconfig_option("CONFIG_BRIDGE_SOFTAP_SSID", config["mesh_ssid"])
+    esp32.add_idf_sdkconfig_option("CONFIG_BRIDGE_SOFTAP_PASSWORD", config["mesh_password"])
     esp32.add_idf_component(name="espressif/iot_bridge", ref="1.0.1")
     esp32.add_idf_component(name="espressif/mesh_lite", ref="1.0.2")
     var = cg.new_Pvariable(config[CONF_ID])

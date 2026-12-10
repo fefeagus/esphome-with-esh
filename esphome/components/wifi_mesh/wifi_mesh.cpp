@@ -1,6 +1,8 @@
 #include "wifi_mesh.h"
 
+#include "esphome/core/application.h"
 #include "esphome/core/log.h"
+
 #include "esp_bridge.h"
 #include "esp_mesh_lite.h"
 #include "esp_mesh_lite_port.h"
@@ -48,6 +50,34 @@ struct SensorPacket {
 
 static WiFiMesh *mesh_instance = nullptr;
 
+static void mesh_wifi_event_handler(void *arg, esp_event_base_t event_base, int32_t event_id, void *event_data) {
+  (void) arg;
+  if (event_base != WIFI_EVENT)
+    return;
+  switch (event_id) {
+    case WIFI_EVENT_AP_STACONNECTED: {
+      auto *event = static_cast<wifi_event_ap_staconnected_t *>(event_data);
+      ESP_LOGI(TAG, "SoftAP station connected: %02x:%02x:%02x:%02x:%02x:%02x aid=%u", event->mac[0], event->mac[1],
+               event->mac[2], event->mac[3], event->mac[4], event->mac[5], event->aid);
+      break;
+    }
+    case WIFI_EVENT_AP_STADISCONNECTED: {
+      auto *event = static_cast<wifi_event_ap_stadisconnected_t *>(event_data);
+      ESP_LOGW(TAG, "SoftAP station disconnected: %02x:%02x:%02x:%02x:%02x:%02x aid=%u reason=%u", event->mac[0],
+               event->mac[1], event->mac[2], event->mac[3], event->mac[4], event->mac[5], event->aid, event->reason);
+      break;
+    }
+    case WIFI_EVENT_AP_START:
+      ESP_LOGI(TAG, "SoftAP started");
+      break;
+    case WIFI_EVENT_AP_STOP:
+      ESP_LOGW(TAG, "SoftAP stopped");
+      break;
+    default:
+      break;
+  }
+}
+
 esp_err_t WiFiMesh::process_sensor_packet(uint8_t *data, uint32_t length, uint8_t **out_data, uint32_t *out_length,
                                            uint32_t sequence) {
   (void) sequence;
@@ -76,7 +106,19 @@ void WiFiMesh::setup() {
   // Mesh-Lite relies on IoT Bridge's AP/STA netifs, DHCP server, and Wi-Fi
   // event handlers; plain ESP-IDF default netifs bypass that setup.
   esp_bridge_create_all_netif();
-  esp_err_t err;
+
+  // The bridge may restore a stale STA profile from NVS and start associating
+  // while creating the netif. Stop Wi-Fi so the profiles below are applied
+  // before either interface can associate (matches the no_router reference).
+  esp_err_t err = esp_wifi_disconnect();
+  if (err != ESP_OK && err != ESP_ERR_WIFI_NOT_INIT && err != ESP_ERR_WIFI_NOT_STARTED) {
+    ESP_LOGW(TAG, "esp_wifi_disconnect() returned: %s", esp_err_to_name(err));
+  }
+  err = esp_wifi_stop();
+  if (err != ESP_OK && err != ESP_ERR_WIFI_NOT_INIT && err != ESP_ERR_WIFI_NOT_STARTED) {
+    ESP_LOGW(TAG, "esp_wifi_stop() returned: %s", esp_err_to_name(err));
+  }
+  vTaskDelay(pdMS_TO_TICKS(100));
 
   wifi_config_t station_config{};
   err = esp_bridge_wifi_set_config(WIFI_IF_STA, &station_config);
@@ -92,8 +134,15 @@ void WiFiMesh::setup() {
   // esp_bridge_wifi_set_config(), and ESP-IDF then derives the final length.
   strlcpy(reinterpret_cast<char *>(access_point_config.ap.password), this->mesh_password_.c_str(),
           sizeof(access_point_config.ap.password));
-  access_point_config.ap.channel = this->channel_;
-  access_point_config.ap.max_connection = 6;
+  if (this->channel_ > 0) {
+    access_point_config.ap.channel = this->channel_;
+  }
+  // Force WPA2-PSK only. WPA2/WPA3 transition (SAE) on a SoftAP in APSTA mode
+  // can make ESP32-C3 peers fail authentication with AUTH_EXPIRE (reason 2)
+  // even though phones connect fine.
+  access_point_config.ap.authmode = WIFI_AUTH_WPA2_PSK;
+  access_point_config.ap.pmf_cfg.capable = false;
+  access_point_config.ap.pmf_cfg.required = false;
   err = esp_bridge_wifi_set_config(WIFI_IF_AP, &access_point_config);
   if (err != ESP_OK) {
     ESP_LOGE(TAG, "Failed to initialize the mesh access point: %s", esp_err_to_name(err));
@@ -124,17 +173,23 @@ void WiFiMesh::setup() {
            ap_mac[5]);
 
   esp_mesh_lite_config_t mesh_config = ESP_MESH_LITE_DEFAULT_INIT();
-  // Mesh-Lite scans by this shared base SSID. The per-node MAC suffix belongs
-  // only on the SoftAP configured below, as in Espressif's no_router example.
-  mesh_config.softap_ssid = this->mesh_ssid_.c_str();
-  mesh_config.softap_password = this->mesh_password_.c_str();
-  mesh_config.max_level = this->maximum_level_;
-  // A fixed root establishes the mesh; child nodes scan for it without
-  // configured upstream router credentials.
+  // Match Espressif's no_router example: set join flags here, then set mesh_id
+  // and SoftAP info explicitly. The SoftAP SSID/password are provided via
+  // esp_mesh_lite_set_softap_info() below (base SSID for scanning, MAC-suffixed
+  // SSID for the actual SoftAP).
   mesh_config.join_mesh_ignore_router_status = true;
-  mesh_config.join_mesh_without_configured_wifi = this->join_without_router_;
-  mesh_config.mesh_id = this->mesh_id_;
+  // Espressif's guidance for routerless meshes is to keep this disabled on the
+  // root and enable it on children. With it enabled on the root, the root keeps
+  // trying to associate with an empty (unconfigured) upstream SSID, which
+  // prevents it from answering child authentication frames.
+  mesh_config.join_mesh_without_configured_wifi = this->join_without_router_ && !this->root_;
   esp_mesh_lite_init(&mesh_config);
+  // Drop stale parent/upstream state left in RTC by a previous configuration.
+  // A stale parent can make the node reconnect to an old network, moving the
+  // SoftAP channel and hiding the mesh until it expires.
+  esp_mesh_lite_erase_rtc_store();
+  esp_mesh_lite_set_mesh_id(this->mesh_id_, true);
+
   err = esp_mesh_lite_set_softap_info(mesh_ap_ssid, this->mesh_password_.c_str());
   if (err != ESP_OK) {
     ESP_LOGE(TAG, "Failed to set the mesh access point credentials: %s", esp_err_to_name(err));
@@ -172,16 +227,42 @@ void WiFiMesh::setup() {
     return;
   }
   mesh_instance = this;
-  static const esp_mesh_lite_raw_msg_action_t sensor_action{
-      .msg_id = SENSOR_MESSAGE_ID, .resp_msg_id = 0, .raw_process = WiFiMesh::process_sensor_packet};
-  err = esp_mesh_lite_raw_msg_action_list_register(&sensor_action);
+  // The Mesh-Lite raw handler walks this list until msg_id == 0, so it must be
+  // zero-terminated and outlive setup().
+  static const esp_mesh_lite_raw_msg_action_t sensor_actions[] = {
+      {SENSOR_MESSAGE_ID, 0, WiFiMesh::process_sensor_packet},
+      {0, 0, nullptr},
+  };
+  err = esp_mesh_lite_raw_msg_action_list_register(sensor_actions);
   if (err != ESP_OK) {
     ESP_LOGE(TAG, "Failed to register sensor message handler: %s", esp_err_to_name(err));
     this->mark_failed();
     return;
   }
 
+  err = esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &mesh_wifi_event_handler, nullptr, nullptr);
+  if (err != ESP_OK) {
+    ESP_LOGW(TAG, "Failed to register Wi-Fi event handler: %s", esp_err_to_name(err));
+  }
+  err = esp_wifi_start();
+  if (err != ESP_OK) {
+    ESP_LOGE(TAG, "Failed to start Wi-Fi: %s", esp_err_to_name(err));
+    this->mark_failed();
+    return;
+  }
   esp_mesh_lite_start();
+  // Mesh-Lite / IoT Bridge may re-apply Wi-Fi config during start; re-enforce
+  // a plain WPA2-PSK SoftAP so ESP32-C3 peers can authenticate in APSTA mode.
+  {
+    wifi_config_t ap_cfg{};
+    if (esp_wifi_get_config(WIFI_IF_AP, &ap_cfg) == ESP_OK) {
+      ap_cfg.ap.authmode = WIFI_AUTH_WPA2_PSK;
+      ap_cfg.ap.pmf_cfg.capable = false;
+      ap_cfg.ap.pmf_cfg.required = false;
+      esp_err_t ap_err = esp_wifi_set_config(WIFI_IF_AP, &ap_cfg);
+      ESP_LOGI(TAG, "Re-applied SoftAP auth=WPA2_PSK: %s", esp_err_to_name(ap_err));
+    }
+  }
   for (const auto &local : this->local_sensors_) {
     local.sensor->add_on_state_callback([this, key = local.key](float value) {
       if (this->root_ || !std::isfinite(value))
@@ -208,7 +289,8 @@ void WiFiMesh::setup() {
 }
 
 void WiFiMesh::loop() {
-  const uint32_t now = millis();
+  const uint32_t now = App.get_loop_component_start_time();
+
   if (now - this->last_mesh_status_log_ms_ >= 10000) {
     this->last_mesh_status_log_ms_ = now;
     wifi_mode_t mode{};

@@ -15,7 +15,7 @@ wifi_mesh:
   role: root
   node_id: central
   mesh_id: 77
-  channel: 11
+  channel: 10
   mesh_ssid: "ESP_Mesh"
   mesh_password: "mesh-test-2026"
   router:
