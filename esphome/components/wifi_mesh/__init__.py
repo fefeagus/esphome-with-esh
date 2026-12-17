@@ -4,6 +4,7 @@ from esphome.components import esp32
 from esphome.components import sensor
 from esphome.components import text_sensor
 from esphome.const import CONF_ID, CONF_PASSWORD, CONF_SSID
+from esphome.types import ConfigType
 
 DEPENDENCIES = ["esp32"]
 AUTO_LOAD = ["network", "sensor", "text_sensor"]
@@ -18,9 +19,14 @@ CONF_NODE_ID = "node_id"
 CONF_LOCAL_SENSORS = "local_sensors"
 CONF_REMOTE_SENSORS = "remote_sensors"
 CONF_ADDRESS_TABLE = "address_table"
+CONF_JOIN_WITHOUT_ROUTER = "join_without_router"
+CONF_MAXIMUM_LEVEL = "maximum_level"
+CONF_ROUTER = "router"
+_request_local_sensor_slot = cg.slot_counter("WIFI_MESH_LOCAL_SENSOR_COUNT")
+_request_remote_sensor_slot = cg.slot_counter("WIFI_MESH_REMOTE_SENSOR_COUNT")
 
 
-def _mesh_identifier(value):
+def _mesh_identifier(value: str) -> str:
     value = cv.string(value)
     if not value or len(value) > 23 or not value.isascii() or not all(
         char.isalnum() or char in "_.-" for char in value
@@ -53,16 +59,17 @@ _MESH_OPTIONS_SCHEMA = cv.Schema(
     {
         cv.Required(CONF_ROLE): cv.one_of("root", "child", lower=True),
         cv.Required(CONF_MESH_ID): cv.int_range(min=0, max=255),
-        cv.Optional(CONF_CHANNEL, default=0): cv.int_range(min=0, max=13),
+        cv.Optional(CONF_CHANNEL, default=1): cv.int_range(min=1, max=13),
         # ESP32-C3 receivers saturate with nearby peers, which makes the join
         # fail with AUTH_EXPIRE. Raise this only for nodes that are far apart.
-        cv.Optional(CONF_TX_POWER, default=8.5): cv.float_range(min=0, max=20),
+        cv.Optional(CONF_TX_POWER, default=8.5): cv.float_range(min=2, max=20),
         cv.Required(CONF_NODE_ID): _mesh_identifier,
-        cv.Required("mesh_ssid"): cv.ssid,
+        # The SoftAP name gets a 7-character "_xxxxxx" MAC suffix appended.
+        cv.Required("mesh_ssid"): cv.All(cv.ssid, cv.Length(min=1, max=25)),
         cv.Required("mesh_password"): cv.All(cv.string, cv.Length(min=8, max=63)),
-        cv.Optional("router"): _ROUTER_SCHEMA,
-        cv.Optional("join_without_router"): cv.boolean,
-        cv.Optional("maximum_level", default=6): cv.int_range(min=1, max=15),
+        cv.Optional(CONF_ROUTER): _ROUTER_SCHEMA,
+        cv.Optional(CONF_JOIN_WITHOUT_ROUTER): cv.boolean,
+        cv.Optional(CONF_MAXIMUM_LEVEL, default=5): cv.int_range(min=1, max=15),
         cv.Optional(CONF_LOCAL_SENSORS, default=[]): cv.ensure_list(_LOCAL_SENSOR_SCHEMA),
         cv.Optional(CONF_REMOTE_SENSORS, default=[]): cv.ensure_list(_REMOTE_SENSOR_SCHEMA),
         cv.Optional(CONF_ADDRESS_TABLE): text_sensor.text_sensor_schema(),
@@ -79,26 +86,45 @@ CONFIG_SCHEMA = cv.All(
 )
 
 
-def _validate_mesh_role(config):
+def _validate_mesh_role(config: ConfigType) -> ConfigType:
     if config[CONF_ROLE] == "child" and config.get(CONF_REMOTE_SENSORS):
         raise cv.Invalid("remote_sensors are only configured on the root")
     if config[CONF_ROLE] == "child" and config.get(CONF_ADDRESS_TABLE):
         raise cv.Invalid("address_table is only configured on the root")
+    if config[CONF_ROLE] == "root" and config.get(CONF_LOCAL_SENSORS):
+        raise cv.Invalid("local_sensors are only configured on child nodes")
+    if config[CONF_ROLE] == "child" and config[CONF_MAXIMUM_LEVEL] < 2:
+        raise cv.Invalid("child nodes require maximum_level of at least 2")
+    if (
+        config[CONF_ROLE] == "child"
+        and CONF_ROUTER not in config
+        and config.get(CONF_JOIN_WITHOUT_ROUTER) is False
+    ):
+        raise cv.Invalid(
+            "a child without router credentials must join without configured Wi-Fi"
+        )
     return config
 
 
 _MESH_OPTIONS_SCHEMA = cv.All(_MESH_OPTIONS_SCHEMA, _validate_mesh_role)
 
 
-def _join_without_router(config):
-    # The no_router reference enables this for both roles so the mesh can form
-    # even when no upstream router is configured or reachable.
-    return config.get("join_without_router", "router" not in config)
+def _join_without_router(config: ConfigType) -> bool:
+    # Matches Espressif's no_router example: children without router credentials
+    # join the mesh directly, while the root forms the mesh without attempting
+    # to associate with an empty upstream SSID.
+    if (join := config.get(CONF_JOIN_WITHOUT_ROUTER)) is not None:
+        return join
+    return CONF_ROUTER not in config and config[CONF_ROLE] == "child"
 
 
-async def to_code(config):
+async def to_code(config: ConfigType) -> None:
     esp32.add_idf_sdkconfig_option("CONFIG_MESH_LITE_ENABLE", True)
     esp32.add_idf_sdkconfig_option("CONFIG_MESH_LITE_NODE_INFO_REPORT", True)
+    esp32.add_idf_sdkconfig_option("CONFIG_MESH_LITE_ID", config[CONF_MESH_ID])
+    esp32.add_idf_sdkconfig_option(
+        "CONFIG_MESH_LITE_MAXIMUM_LEVEL_ALLOWED", config[CONF_MAXIMUM_LEVEL]
+    )
     # The upstream default is five minutes; report often enough for child
     # discovery to be visible during normal operation and commissioning.
     esp32.add_idf_sdkconfig_option("CONFIG_MESH_LITE_REPORT_INTERVAL", 10)
@@ -140,14 +166,16 @@ async def to_code(config):
     cg.add(var.set_tx_power(config[CONF_TX_POWER]))
     cg.add(var.set_node_id(config[CONF_NODE_ID]))
     cg.add(var.set_join_without_router(_join_without_router(config)))
-    cg.add(var.set_maximum_level(config["maximum_level"]))
-    if router := config.get("router"):
+    cg.add(var.set_maximum_level(config[CONF_MAXIMUM_LEVEL]))
+    if (router := config.get(CONF_ROUTER)) is not None:
         cg.add(var.set_router_ssid(router[CONF_SSID]))
         cg.add(var.set_router_password(router[CONF_PASSWORD]))
     for local in config[CONF_LOCAL_SENSORS]:
+        _request_local_sensor_slot()
         local_sensor = await cg.get_variable(local["sensor"])
         cg.add(var.add_local_sensor(local_sensor, local["key"]))
     for remote in config[CONF_REMOTE_SENSORS]:
+        _request_remote_sensor_slot()
         remote_sensor = await sensor.new_sensor(remote)
         cg.add(var.add_remote_sensor(remote_sensor, remote[CONF_NODE_ID], remote["key"]))
     if table_config := config.get(CONF_ADDRESS_TABLE):
