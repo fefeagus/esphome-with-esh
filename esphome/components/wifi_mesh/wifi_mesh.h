@@ -55,8 +55,10 @@ class WiFiMesh : public Component {
     uint32_t ip_addr{0};
     bool used{false};
   };
+  // Matches CONFIG_MESH_LITE_MAXIMUM_NODE_NUMBER.
   static constexpr size_t MAX_TRACKED_NODES = 50;
-  static constexpr size_t ADDRESS_TABLE_BUFFER_SIZE = 768;
+  // Fits the header plus one row per tracked node, including IPv4 addresses.
+  static constexpr size_t ADDRESS_TABLE_BUFFER_SIZE = 2048;
 
   StringRef mesh_ssid_;
   StringRef mesh_password_;

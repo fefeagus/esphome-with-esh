@@ -445,8 +445,10 @@ void WiFiMesh::dump_config() {
   ESP_LOGCONFIG(TAG, "  Channel: %u", static_cast<unsigned>(this->channel_));
   ESP_LOGCONFIG(TAG, "  Maximum level: %u", static_cast<unsigned>(this->maximum_level_));
   ESP_LOGCONFIG(TAG, "  TX power: %.2f dBm", this->tx_power_);
-  ESP_LOGCONFIG(TAG, "  Join without router: %s", this->join_without_router_ ? LOG_STR_LITERAL("yes") : LOG_STR_LITERAL("no"));
-  ESP_LOGCONFIG(TAG, "  Upstream router configured: %s", !this->router_ssid_.empty() ? LOG_STR_LITERAL("yes") : LOG_STR_LITERAL("no"));
+  ESP_LOGCONFIG(TAG, "  Join without router: %s",
+                this->join_without_router_ ? LOG_STR_LITERAL("yes") : LOG_STR_LITERAL("no"));
+  ESP_LOGCONFIG(TAG, "  Upstream router configured: %s",
+                !this->router_ssid_.empty() ? LOG_STR_LITERAL("yes") : LOG_STR_LITERAL("no"));
 #ifdef WIFI_MESH_LOCAL_SENSOR_COUNT
   ESP_LOGCONFIG(TAG, "  Local sensors: %u", static_cast<unsigned>(this->local_sensors_.size()));
 #else

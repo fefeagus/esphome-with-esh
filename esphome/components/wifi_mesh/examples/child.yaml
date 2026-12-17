@@ -1,0 +1,39 @@
+esphome:
+  name: mesh-child
+
+esp32:
+  board: esp32-c3-devkitm-1
+  framework:
+    type: esp-idf
+
+logger:
+api:
+ota:
+  - platform: esphome
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [wifi_mesh]
+
+wifi_mesh:
+  role: child
+  node_id: greenhouse
+  mesh_id: 42
+  channel: 6
+  mesh_ssid: "plant-mesh"
+  mesh_password: !secret mesh_password
+  maximum_level: 2
+  local_sensors:
+    - sensor: air_temperature
+      key: temperature
+
+sensor:
+  - platform: template
+    id: air_temperature
+    name: "Local temperature"
+    unit_of_measurement: "°C"
+    accuracy_decimals: 1
+    update_interval: 10s
+    lambda: return 21.5f;

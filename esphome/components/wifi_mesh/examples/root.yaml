@@ -1,0 +1,35 @@
+esphome:
+  name: mesh-root
+
+esp32:
+  board: esp32-c3-devkitm-1
+  framework:
+    type: esp-idf
+
+logger:
+api:
+ota:
+  - platform: esphome
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [wifi_mesh]
+
+wifi_mesh:
+  role: root
+  node_id: central
+  mesh_id: 42
+  channel: 6
+  mesh_ssid: "plant-mesh"
+  mesh_password: !secret mesh_password
+  maximum_level: 2
+  remote_sensors:
+    - node_id: greenhouse
+      key: temperature
+      name: "Greenhouse temperature"
+      unit_of_measurement: "°C"
+      accuracy_decimals: 1
+  address_table:
+    name: "Mesh child addressing table"
