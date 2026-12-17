@@ -26,6 +26,7 @@ class WiFiMesh : public Component {
   void set_role(bool root) { this->root_ = root; }
   void set_mesh_id(uint8_t mesh_id) { this->mesh_id_ = mesh_id; }
   void set_channel(uint8_t channel) { this->channel_ = channel; }
+  void set_tx_power(float tx_power) { this->tx_power_ = tx_power; }
   void set_node_id(const std::string &node_id) { this->node_id_ = node_id; }
   void set_address_table_sensor(text_sensor::TextSensor *sensor) { this->address_table_sensor_ = sensor; }
   void add_local_sensor(sensor::Sensor *local_sensor, const std::string &key) {
@@ -50,6 +51,7 @@ class WiFiMesh : public Component {
   uint8_t maximum_level_{6};
   uint8_t mesh_id_{0};
   uint8_t channel_{1};
+  float tx_power_{8.5f};
   uint32_t last_mesh_status_log_ms_{0};
   text_sensor::TextSensor *address_table_sensor_{nullptr};
   std::string last_address_table_;

@@ -73,6 +73,27 @@ static void mesh_wifi_event_handler(void *arg, esp_event_base_t event_base, int3
     case WIFI_EVENT_AP_STOP:
       ESP_LOGW(TAG, "SoftAP stopped");
       break;
+    case WIFI_EVENT_SCAN_DONE: {
+      uint8_t primary = 0;
+      wifi_second_chan_t secondary = WIFI_SECOND_CHAN_NONE;
+      esp_wifi_get_channel(&primary, &secondary);
+      auto *event = static_cast<wifi_event_sta_scan_done_t *>(event_data);
+      ESP_LOGI(TAG, "Wi-Fi scan done status=%u channel=%u/%u", static_cast<unsigned>(event->status),
+               static_cast<unsigned>(primary), static_cast<unsigned>(secondary));
+      break;
+    }
+    case WIFI_EVENT_STA_CONNECTED: {
+      auto *event = static_cast<wifi_event_sta_connected_t *>(event_data);
+      ESP_LOGI(TAG, "STA connected: ssid='%.*s' bssid=%02x:%02x:%02x:%02x:%02x:%02x channel=%u", event->ssid_len,
+               reinterpret_cast<const char *>(event->ssid), event->bssid[0], event->bssid[1], event->bssid[2],
+               event->bssid[3], event->bssid[4], event->bssid[5], static_cast<unsigned>(event->channel));
+      break;
+    }
+    case WIFI_EVENT_STA_DISCONNECTED: {
+      auto *event = static_cast<wifi_event_sta_disconnected_t *>(event_data);
+      ESP_LOGW(TAG, "STA disconnected: reason=%u", static_cast<unsigned>(event->reason));
+      break;
+    }
     default:
       break;
   }
@@ -178,11 +199,12 @@ void WiFiMesh::setup() {
   // esp_mesh_lite_set_softap_info() below (base SSID for scanning, MAC-suffixed
   // SSID for the actual SoftAP).
   mesh_config.join_mesh_ignore_router_status = true;
-  // Espressif's guidance for routerless meshes is to keep this disabled on the
-  // root and enable it on children. With it enabled on the root, the root keeps
-  // trying to associate with an empty (unconfigured) upstream SSID, which
-  // prevents it from answering child authentication frames.
-  mesh_config.join_mesh_without_configured_wifi = this->join_without_router_ && !this->root_;
+  mesh_config.max_level = this->maximum_level_;
+  // Matches the no_router reference: without an upstream router both roles set
+  // this, which stops Mesh-Lite from scanning for upstream networks. A root
+  // that keeps scanning moves the radio off its SoftAP channel and child
+  // authentication then expires (AUTH_EXPIRE).
+  mesh_config.join_mesh_without_configured_wifi = this->join_without_router_;
   esp_mesh_lite_init(&mesh_config);
   // Drop stale parent/upstream state left in RTC by a previous configuration.
   // A stale parent can make the node reconnect to an old network, moving the
@@ -250,6 +272,18 @@ void WiFiMesh::setup() {
     this->mark_failed();
     return;
   }
+  // ESP32-C3 receivers saturate when two boards sit centimeters apart, and the
+  // station then misses the AP authentication response (AUTH_EXPIRE). Cap the
+  // transmit power and disable power save so the join is prompt.
+  {
+    const int tx_power_units = static_cast<int>(lroundf(this->tx_power_ * 4.0f));
+    const esp_err_t power_err = esp_wifi_set_max_tx_power(tx_power_units);
+    int8_t applied_power = 0;
+    esp_wifi_get_max_tx_power(&applied_power);
+    const esp_err_t power_save_err = esp_wifi_set_ps(WIFI_PS_NONE);
+    ESP_LOGI(TAG, "Applied max TX power=%d (0.25 dBm units) %s, power save %s",
+             static_cast<int>(applied_power), esp_err_to_name(power_err), esp_err_to_name(power_save_err));
+  }
   esp_mesh_lite_start();
   // Mesh-Lite / IoT Bridge may re-apply Wi-Fi config during start; re-enforce
   // a plain WPA2-PSK SoftAP so ESP32-C3 peers can authenticate in APSTA mode.
@@ -274,7 +308,9 @@ void WiFiMesh::setup() {
       packet.value = value;
       esp_mesh_lite_msg_config_t message{};
       message.raw_msg.msg_id = SENSOR_MESSAGE_ID;
-      message.raw_msg.max_retry = 3;
+      // Without a response message ID, Mesh-Lite keeps retransmitting until
+      // max_retry is reached, so every reading would be delivered four times.
+      message.raw_msg.max_retry = 0;
       message.raw_msg.retry_interval = 500;
       message.raw_msg.data = reinterpret_cast<const uint8_t *>(&packet);
       message.raw_msg.size = sizeof(packet);
