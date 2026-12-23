@@ -291,6 +291,7 @@
 #define USE_WIFI
 #define USE_WIFI_AP
 #define USE_WIFI_MANUAL_IP
+#define USE_WIFI_MESH
 #endif
 
 // Arduino-specific feature flags

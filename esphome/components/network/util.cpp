@@ -93,6 +93,12 @@ network::IPAddresses get_ip_addresses() {
   if (wifi::global_wifi_component != nullptr)
     return wifi::global_wifi_component->get_ip_addresses();
 #endif
+
+#ifdef USE_WIFI_MESH
+  if (wifi_mesh::global_wifi_mesh_component != nullptr)
+    return wifi_mesh::global_wifi_mesh_component->get_ip_addresses();
+#endif
+
 #ifdef USE_OPENTHREAD
   if (openthread::global_openthread_component != nullptr)
     return openthread::global_openthread_component->get_ip_addresses();
