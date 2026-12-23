@@ -15,6 +15,9 @@
 #ifdef USE_WIFI
 #include "esphome/components/wifi/wifi_component.h"
 #endif
+#ifdef USE_WIFI_MESH
+#include "esphome/components/wifi_mesh/wifi_mesh.h"
+#endif
 #ifdef USE_OPENTHREAD
 #include "esphome/components/openthread/openthread.h"
 #endif
@@ -49,6 +52,11 @@ ESPHOME_ALWAYS_INLINE inline bool is_connected() {
 
 #ifdef USE_WIFI
   if (wifi::global_wifi_component != nullptr && wifi::global_wifi_component->is_connected())
+    return true;
+#endif
+
+#ifdef USE_WIFI_MESH
+  if (wifi_mesh::global_wifi_mesh_component != nullptr && wifi_mesh::global_wifi_mesh_component->is_connected())
     return true;
 #endif
 

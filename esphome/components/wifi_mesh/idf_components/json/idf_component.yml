@@ -1,0 +1,4 @@
+version: "1.0.0"
+description: Compatibility shim for the IDF json component removed in ESP-IDF 6.1
+dependencies:
+  espressif/cjson: "1.7.19~2"

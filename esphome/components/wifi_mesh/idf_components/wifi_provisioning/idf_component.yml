@@ -1,0 +1,2 @@
+version: "1.0.0"
+description: Compatibility shim for the IDF wifi_provisioning component removed in ESP-IDF 6.1

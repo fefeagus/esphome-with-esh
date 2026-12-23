@@ -156,3 +156,9 @@ sdkconfig.*
 /dependencies.lock
 
 api-docs/
+
+# Local configurations and secrets that may contain real credentials
+/secrets.yaml
+/test*.yaml
+/mesh-child*.yaml
+/ap-diagnostic.yaml
